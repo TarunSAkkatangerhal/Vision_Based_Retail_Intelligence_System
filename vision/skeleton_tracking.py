@@ -337,8 +337,8 @@ def detect_customers_skeleton(
                 _track_hand_positions[track_id].append(wrist)
                 _track_hand_positions[track_id] = _track_hand_positions[track_id][-30:]
 
-        # Determine shelf from body centre
-        shelf_id = _get_shelf_for_position(cx, cy, shelf_regions)
+        # Determine shelf from person proximity, not only body-centre position.
+        shelf_id = _get_shelf_for_bbox(person["bbox"], shelf_regions)
 
         # Also check if hand is in a shelf region (stronger pickup signal)
         hand_shelf = None
@@ -417,6 +417,27 @@ def _get_shelf_for_position(
         if x_min <= cx <= x_max and y_min <= cy <= y_max:
             return region.get("shelf_id") or region.get("name", "shelf_unknown")
     return "shelf_unknown"
+
+
+def _get_shelf_for_bbox(
+    bbox: List[float], shelf_regions: List[Dict]
+) -> str:
+    """Return the shelf with the largest overlap with a person box."""
+    x1, y1, x2, y2 = bbox
+    best_shelf = "shelf_unknown"
+    best_overlap = 0.0
+    for region in shelf_regions:
+        overlap_width = max(0.0, min(x2, region.get("x_max", 0)) -
+                            max(x1, region.get("x_min", 0)))
+        overlap_height = max(0.0, min(y2, region.get("y_max", 0)) -
+                             max(y1, region.get("y_min", 0)))
+        overlap = overlap_width * overlap_height
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_shelf = region.get("shelf_id") or region.get("name", "shelf_unknown")
+    return best_shelf if best_shelf != "shelf_unknown" else _get_shelf_for_position(
+        (x1 + x2) / 2, (y1 + y2) / 2, shelf_regions
+    )
 
 
 def draw_skeleton(

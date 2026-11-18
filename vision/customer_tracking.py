@@ -51,6 +51,9 @@ def _load_shelf_regions() -> List[Dict]:
                 logger.info("Customer tracking: loaded %d shelf region(s) from %s",
                             len(regions), config_path)
                 return regions
+            if "shelves" in config:
+                logger.info("Customer tracking: shelf configuration contains no regions.")
+                return []
         except (json.JSONDecodeError, KeyError) as exc:
             logger.warning("Failed to parse %s: %s — using defaults.", config_path, exc)
     logger.warning("Customer tracking: using default shelf regions. "
@@ -115,6 +118,23 @@ def _get_shelf_for_position(cx: float, cy: float) -> str:
     return "shelf_unknown"
 
 
+def _get_shelf_for_person_bbox(bbox: List[float]) -> str:
+    """Return the shelf nearest to a person, using box overlap first."""
+    x1, y1, x2, y2 = bbox
+    best_shelf = "shelf_unknown"
+    best_overlap = 0.0
+    for region in SHELF_REGIONS:
+        overlap_width = max(0.0, min(x2, region["x_max"]) - max(x1, region["x_min"]))
+        overlap_height = max(0.0, min(y2, region["y_max"]) - max(y1, region["y_min"]))
+        overlap = overlap_width * overlap_height
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_shelf = region["shelf_id"]
+    if best_shelf != "shelf_unknown":
+        return best_shelf
+    return _get_shelf_for_position((x1 + x2) / 2, (y1 + y2) / 2)
+
+
 # ──────────────────────────────────────────────
 # Mock data (MOCK_MODE)
 # ──────────────────────────────────────────────
@@ -174,6 +194,9 @@ def detect_customers(
     if shelf_counts is None:
         shelf_counts = {}
 
+    global SHELF_REGIONS
+    SHELF_REGIONS = _load_shelf_regions()
+
     if MOCK_MODE:
         return _mock_customers(), []
 
@@ -228,7 +251,7 @@ def detect_customers(
         _track_positions[track_id] = _track_positions[track_id][-60:]
 
         # Determine which shelf this person is near
-        shelf_id = _get_shelf_for_position(cx, cy)
+        shelf_id = _get_shelf_for_person_bbox(list(ltrb))
 
         # Dwell time
         dwell = calculate_dwell_time(track_id, position, SHELF_REGIONS)

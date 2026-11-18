@@ -1,5 +1,6 @@
 import logging
 import sys
+from pathlib import Path
 from typing import Generator
 
 import cv2
@@ -27,6 +28,16 @@ def get_frame_generator(source: str) -> Generator[np.ndarray, None, None]:
             cap = cv2.VideoCapture(cam_index, cv2.CAP_DSHOW)
         else:
             cap = cv2.VideoCapture(cam_index)
+    elif Path(source).is_file() and Path(source).suffix.lower() in {
+        ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"
+    }:
+        image = cv2.imread(source)
+        if image is None:
+            logger.error("Failed to read image source: %s", source)
+            return
+        yield image
+        logger.info("Image source processed: %s", source)
+        return
     else:
         cap = cv2.VideoCapture(source)
 

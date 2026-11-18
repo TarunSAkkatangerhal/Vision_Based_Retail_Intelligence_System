@@ -4,3 +4,4 @@ pydantic
 pandas
 requests
 deep_sort_realtime
+setuptools<81

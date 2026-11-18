@@ -59,3 +59,18 @@ class PromotionData(BaseModel):
     schema_version: str = "1.0"
     generated_at: str
     promotions: List[PromotionItem]
+
+
+class ShelfRegion(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    x_min: int = Field(ge=0)
+    y_min: int = Field(ge=0)
+    x_max: int = Field(gt=0)
+    y_max: int = Field(gt=0)
+    expected_products: List[str] = Field(default_factory=list)
+
+
+class ShelfConfig(BaseModel):
+    shelves: List[ShelfRegion]
+    frame_width: int = Field(gt=0)
+    frame_height: int = Field(gt=0)

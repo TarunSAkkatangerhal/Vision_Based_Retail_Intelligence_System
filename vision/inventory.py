@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────
 # Shelf region mapping — loaded from shelf_config.json
 # ──────────────────────────────────────────────
-# Fallback: hardcoded equal-split regions (used when no config exists)
+# Fallback used only when the configuration file does not exist.
 _DEFAULT_SHELF_REGIONS = {
     "shelf_A": (0, 213),
     "shelf_B": (213, 426),
@@ -116,10 +116,23 @@ def _assign_shelf(bbox: list[float]) -> str:
 
     # Try full bounding-box match first (calibrated shelves have y ranges)
     if _SHELF_CONFIG:
-        for shelf in _SHELF_CONFIG:
+        matching_shelves = [
+            shelf for shelf in _SHELF_CONFIG
             if (shelf["x_min"] <= cx <= shelf["x_max"] and
-                    shelf["y_min"] <= cy <= shelf["y_max"]):
-                return shelf["name"]
+                shelf["y_min"] <= cy <= shelf["y_max"])
+        ]
+        if matching_shelves:
+            # Overlapping regions are allowed for editing, but a detection
+            # belongs to the smallest matching region rather than whichever
+            # shelf happened to be saved first.
+            shelf = min(
+                matching_shelves,
+                key=lambda region: (
+                    (region["x_max"] - region["x_min"]) *
+                    (region["y_max"] - region["y_min"])
+                ),
+            )
+            return shelf["name"]
 
     # Fallback: x-range only
     for shelf_id, (x_min, x_max) in SHELF_REGIONS.items():
@@ -187,6 +200,8 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
         detections: Pre-computed product detections list.  If provided,
                     skips calling detect_products() again.
     """
+    load_shelf_config()
+
     if MOCK_MODE:
         return _mock_inventory()
 

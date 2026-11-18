@@ -1,5 +1,6 @@
 import logging
 import sqlite3
+import json
 from typing import Any, Dict, List, Optional
 
 from shared.config import DATABASE_PATH
@@ -65,6 +66,20 @@ def init_db() -> None:
             confidence_score  REAL NOT NULL,
             suggested_action  TEXT NOT NULL,
             generated_at      TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS shelf_config (
+            name              TEXT PRIMARY KEY,
+            x_min             INTEGER NOT NULL,
+            y_min             INTEGER NOT NULL,
+            x_max             INTEGER NOT NULL,
+            y_max             INTEGER NOT NULL,
+            expected_products TEXT NOT NULL DEFAULT '[]',
+            frame_width       INTEGER NOT NULL,
+            frame_height      INTEGER NOT NULL,
+            updated_at        TEXT DEFAULT CURRENT_TIMESTAMP
         )
     """)
 
@@ -266,6 +281,57 @@ def get_customer_logs(shelf_id: str | None = None, limit: int = 100) -> List[Dic
     return rows
 
 
+def replace_shelf_config(config: Dict[str, Any]) -> int:
+    """Replace the persisted shelf layout and return the number of shelves."""
+    conn = _get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM shelf_config")
+    for shelf in config["shelves"]:
+        cursor.execute(
+            """
+            INSERT INTO shelf_config
+                (name, x_min, y_min, x_max, y_max, expected_products,
+                 frame_width, frame_height)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                shelf["name"], shelf["x_min"], shelf["y_min"], shelf["x_max"],
+                shelf["y_max"], json.dumps(shelf.get("expected_products", [])),
+                config["frame_width"], config["frame_height"],
+            ),
+        )
+    conn.commit()
+    conn.close()
+    return len(config["shelves"])
+
+
+def get_shelf_config() -> Dict[str, Any]:
+    """Return the persisted shelf layout."""
+    conn = _get_connection()
+    rows = conn.execute(
+        "SELECT * FROM shelf_config ORDER BY name"
+    ).fetchall()
+    conn.close()
+    if not rows:
+        return {"shelves": [], "frame_width": 640, "frame_height": 480}
+    first = rows[0]
+    return {
+        "shelves": [
+            {
+                "name": row["name"],
+                "x_min": row["x_min"],
+                "y_min": row["y_min"],
+                "x_max": row["x_max"],
+                "y_max": row["y_max"],
+                "expected_products": json.loads(row["expected_products"]),
+            }
+            for row in rows
+        ],
+        "frame_width": first["frame_width"],
+        "frame_height": first["frame_height"],
+    }
+
+
 def check_health() -> bool:
     """Return True if the database is reachable and the tables exist."""
     try:
@@ -274,7 +340,7 @@ def check_health() -> bool:
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
         tables = {row["name"] for row in cursor.fetchall()}
         conn.close()
-        required = {"inventory_logs", "customer_logs", "promotions"}
+        required = {"inventory_logs", "customer_logs", "promotions", "shelf_config"}
         return required.issubset(tables)
     except Exception as e:
         logger.error("Health check failed: %s", e)

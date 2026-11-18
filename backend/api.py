@@ -1,4 +1,5 @@
 import logging
+import base64
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from shared.schemas import (
     CustomerBehaviorData,
     InventoryData,
     PromotionData,
+    ShelfConfig,
 )
 from shared.utils import get_current_timestamp
 from backend.database import (
@@ -20,9 +22,14 @@ from backend.database import (
     get_promotions,
     get_inventory_logs,
     get_customer_logs,
+    get_shelf_config,
+    replace_shelf_config,
     check_health,
 )
 from backend.promotion_engine import generate_promotions
+import json
+import cv2
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +42,11 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Initialise the database on startup."""
     init_db()
+    if not get_shelf_config()["shelves"] and _shelf_config_path.exists():
+        try:
+            replace_shelf_config(json.loads(_shelf_config_path.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, KeyError) as exc:
+            logger.warning("Could not import shelf_config.json: %s", exc)
     logger.info("Backend API started.")
     yield
     logger.info("Backend API shutting down.")
@@ -50,9 +62,11 @@ app.add_middleware(
 )
 
 # Serve cropped item images as static files
-_taken_items_dir = Path("taken_items")
+_taken_items_dir = Path(__file__).resolve().parent.parent / "taken_items"
 _taken_items_dir.mkdir(exist_ok=True)
 app.mount("/taken_items", StaticFiles(directory=str(_taken_items_dir)), name="taken_items")
+
+_shelf_config_path = Path(__file__).resolve().parent.parent / "shelf_config.json"
 
 
 # ──────────────────────────────────────────────
@@ -151,6 +165,77 @@ async def health():
     """Return system health status."""
     db_ok = check_health()
     return {"status": "healthy", "db_connected": db_ok}
+
+
+@app.get("/shelves", response_model=ShelfConfig)
+async def get_shelves():
+    """Return the shelf layout stored in SQLite."""
+    return get_shelf_config()
+
+
+@app.put("/shelves", response_model=ShelfConfig)
+async def update_shelves(data: ShelfConfig):
+    """Persist the shelf layout in SQLite and the vision pipeline config file."""
+    shelves = data.model_dump()
+    names = [shelf["name"] for shelf in shelves["shelves"]]
+    if len(names) != len(set(names)):
+        raise HTTPException(status_code=422, detail="Shelf names must be unique.")
+    for shelf in shelves["shelves"]:
+        if shelf["x_max"] <= shelf["x_min"] or shelf["y_max"] <= shelf["y_min"]:
+            raise HTTPException(status_code=422, detail="Shelf bounds must have positive size.")
+
+    replace_shelf_config(shelves)
+    _shelf_config_path.write_text(json.dumps(shelves, indent=2), encoding="utf-8")
+    logger.info("Updated shelf configuration with %d shelves.", len(names))
+    return shelves
+
+
+@app.post("/inventory/scan")
+async def scan_inventory_frame(payload: dict):
+    """Run an immediate inventory scan for a frame supplied by the dashboard."""
+    encoded_frame = payload.get("image_base64")
+    if not isinstance(encoded_frame, str):
+        raise HTTPException(status_code=422, detail="image_base64 is required.")
+
+    try:
+        image_bytes = base64.b64decode(encoded_frame, validate=True)
+        frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except (ValueError, TypeError):
+        frame = None
+    if frame is None:
+        raise HTTPException(status_code=422, detail="Invalid image data.")
+
+    from vision.inventory import detect_inventory
+    from vision.product_detection import detect_products
+
+    detections = detect_products(frame)
+    inventory = detect_inventory(frame, detections=detections)
+    records_saved = insert_inventory(inventory)
+
+    annotated = frame.copy()
+    for detection in detections:
+        x1, y1, x2, y2 = [int(value) for value in detection["bbox"]]
+        label = f'{detection["product_name"]} {detection["confidence"]:.0%}'
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.putText(
+            annotated,
+            label,
+            (x1, max(y1 - 6, 18)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 255, 0),
+            1,
+            cv2.LINE_AA,
+        )
+    encoded_annotated = cv2.imencode(".jpg", annotated)[1].tobytes()
+    latest_detection_path = _taken_items_dir / "latest_detection.jpg"
+    latest_detection_path.write_bytes(encoded_annotated)
+    return {
+        "status": "ok",
+        "records_saved": records_saved,
+        "inventory": inventory,
+        "annotated_frame_base64": base64.b64encode(encoded_annotated).decode("ascii"),
+    }
 
 
 # ──────────────────────────────────────────────

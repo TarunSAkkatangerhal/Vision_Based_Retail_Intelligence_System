@@ -52,6 +52,7 @@ wandb/
 # ──────────────────────────────────────────────
 dataset/images/train/*
 dataset/images/val/*
+dataset/SKU110K/images/*
 dataset/labels/train/*
 dataset/labels/val/*
 dataset/sample_video.mp4

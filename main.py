@@ -13,7 +13,6 @@ Usage:
 
 Flags:
     --no-skeleton   Fall back to bounding-box person detection
-    --no-auto-shelf Use only manually calibrated shelf regions
 """
 
 import sys
@@ -26,10 +25,9 @@ import numpy as np
 from shared.utils import send_to_api
 from shared.config import PROCESS_EVERY_N_FRAMES
 from shared.video_loader import get_frame_generator
-from vision.inventory import detect_inventory, SHELF_REGIONS as MANUAL_SHELF_REGIONS
+from vision.inventory import detect_inventory, get_shelf_config, load_shelf_config
 from vision.product_detection import detect_products
 from vision.product_tracker import check_disappeared
-from vision.auto_shelf_detection import update_auto_shelves, get_auto_shelves, is_stable as shelves_stable
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +35,6 @@ DEFAULT_SOURCE = "0"
 
 # Parse simple flags
 _USE_SKELETON = "--no-skeleton" not in sys.argv
-_USE_AUTO_SHELF = "--no-auto-shelf" not in sys.argv
 
 # Colours for drawing (BGR)
 _COLOR_PRODUCT = (0, 255, 0)    # green for products
@@ -81,7 +78,7 @@ def _draw_detections(display_frame: np.ndarray,
                      use_skeleton: bool = False) -> np.ndarray:
     """Draw bounding boxes / skeletons and labels on the frame for display."""
 
-    # ── Draw auto-detected shelf regions (orange dashed rectangles) ──
+    # ── Draw configured shelf regions (orange dashed rectangles) ──
     if shelf_regions:
         for region in shelf_regions:
             x1 = int(region.get("x_min", 0))
@@ -132,11 +129,9 @@ def _draw_detections(display_frame: np.ndarray,
     # ── Draw a status bar at the top ──
     n_products = len(product_detections)
     n_customers = len(customer_data.get("customers", []))
-    shelf_mode = "auto" if (shelf_regions and any(
-        r.get("auto_detected") for r in shelf_regions)) else "manual"
     track_mode = "skeleton" if use_skeleton else "bbox"
     status = (f"Products: {n_products} | Customers: {n_customers} | "
-              f"Shelves: {shelf_mode} | Tracking: {track_mode} | 'q' to quit")
+              f"Shelves: manual | Tracking: {track_mode} | 'q' to quit")
     cv2.rectangle(display_frame, (0, 0), (len(status) * 9 + 10, 30), _COLOR_TEXT_BG, -1)
     cv2.putText(display_frame, status, (5, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
@@ -148,9 +143,8 @@ def main() -> None:
     # Strip flags from argv so source can still be passed
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     source = args[0] if args else DEFAULT_SOURCE
-    logger.info("Starting pipeline — source: %s, process every %d frames, "
-                "skeleton=%s, auto_shelf=%s",
-                source, PROCESS_EVERY_N_FRAMES, _USE_SKELETON, _USE_AUTO_SHELF)
+    logger.info("Starting pipeline — source: %s, process every %d frames, skeleton=%s",
+                source, PROCESS_EVERY_N_FRAMES, _USE_SKELETON)
 
     total_frames = 0
     processed = 0
@@ -161,7 +155,7 @@ def main() -> None:
     last_product_detections: list = []
     last_person_detections: list = []
     last_customer_data: dict = {"customers": []}
-    active_shelf_regions: list = []
+    active_shelf_regions: list = _get_manual_shelf_regions()
 
     # Previous detections for smooth interpolation
     prev_product_detections: list = []
@@ -222,16 +216,8 @@ def main() -> None:
                 shelf_regions=active_shelf_regions,
             )
 
-            # ── Auto shelf detection (cluster products into shelf regions) ──
-            if _USE_AUTO_SHELF:
-                active_shelf_regions = update_auto_shelves(
-                    last_product_detections, frame_width=w, frame_height=h,
-                )
-                if not active_shelf_regions:
-                    # Fall back to manual shelves during warmup
-                    active_shelf_regions = _get_manual_shelf_regions()
-            else:
-                active_shelf_regions = _get_manual_shelf_regions()
+            # Use manually calibrated shelf regions only.
+            active_shelf_regions = _get_manual_shelf_regions()
 
             # ── Inventory detection (reuses detections, no duplicate inference) ──
             inventory_data = detect_inventory(frame, detections=last_product_detections)
@@ -284,7 +270,7 @@ def main() -> None:
     print(f"  Successes         : {successes}")
     print(f"  Failures          : {failures}")
     print(f"  Skeleton mode     : {_USE_SKELETON}")
-    print(f"  Auto-shelf mode   : {_USE_AUTO_SHELF}")
+    print("  Shelf mode        : manual")
     print("=" * 50)
 
     logger.info("Pipeline finished. %d processed, %d successes, %d failures.",
@@ -292,18 +278,19 @@ def main() -> None:
 
 
 def _get_manual_shelf_regions() -> list:
-    """Convert the manually-loaded SHELF_REGIONS dict to the list format."""
-    regions = []
-    for shelf_id, (x_min, x_max) in MANUAL_SHELF_REGIONS.items():
-        regions.append({
-            "shelf_id": shelf_id,
-            "name": shelf_id,
-            "x_min": x_min,
-            "x_max": x_max,
-            "y_min": 0,
-            "y_max": 9999,
-        })
-    return regions
+    """Return the current configured shelf regions without hardcoded shelves."""
+    load_shelf_config()
+    return [
+        {
+            "shelf_id": shelf["name"],
+            "name": shelf["name"],
+            "x_min": shelf["x_min"],
+            "x_max": shelf["x_max"],
+            "y_min": shelf["y_min"],
+            "y_max": shelf["y_max"],
+        }
+        for shelf in get_shelf_config()
+    ]
 
 
 if __name__ == "__main__":

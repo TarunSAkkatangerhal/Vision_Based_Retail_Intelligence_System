@@ -61,9 +61,9 @@ _MIN_DWELL_FOR_INTERACTION = 1.0
 
 def detect_interaction(
     track_id: str,
-    shelf_id: str,
-    current_shelf_count: int,
-    dwell_seconds: int,
+    shelf_id: str | List[Tuple[float, float]],
+    current_shelf_count: int | None = None,
+    dwell_seconds: int | None = None,
 ) -> str:
     """
     Determine the interaction type by comparing shelf item counts.
@@ -72,7 +72,26 @@ def detect_interaction(
     Returns:
         One of ``"none"``, ``"picked_product"``, or ``"replaced_product"``.
     """
-    if shelf_id == "shelf_unknown" or dwell_seconds < _MIN_DWELL_FOR_INTERACTION:
+    # Preserve the earlier position-history helper API for existing callers.
+    if isinstance(shelf_id, list):
+        if len(shelf_id) < 3:
+            return "none"
+        y_values = [position[1] for position in shelf_id]
+        midpoint = len(y_values) // 2
+        first_mean = sum(y_values[:midpoint]) / midpoint
+        second_mean = sum(y_values[midpoint:]) / (len(y_values) - midpoint)
+        if second_mean - first_mean >= 20:
+            return "picked_product"
+        if first_mean - second_mean >= 20:
+            return "replaced_product"
+        return "none"
+
+    if (
+        shelf_id == "shelf_unknown"
+        or current_shelf_count is None
+        or dwell_seconds is None
+        or dwell_seconds < _MIN_DWELL_FOR_INTERACTION
+    ):
         return "none"
 
     state = _track_shelf_state.get(track_id)
