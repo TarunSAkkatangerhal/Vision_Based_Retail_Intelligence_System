@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from shared.config import SHELF_CONFIG_PATH
 
 from shared.schemas import (
     CustomerBehaviorData,
@@ -69,7 +70,7 @@ _taken_items_dir = Path(__file__).resolve().parent.parent / "taken_items"
 _taken_items_dir.mkdir(exist_ok=True)
 app.mount("/taken_items", StaticFiles(directory=str(_taken_items_dir)), name="taken_items")
 
-_shelf_config_path = Path(__file__).resolve().parent.parent / "shelf_config.json"
+_shelf_config_path = SHELF_CONFIG_PATH
 
 
 # ──────────────────────────────────────────────
@@ -218,16 +219,19 @@ async def scan_inventory_frame(payload: dict):
     try:
         image_bytes = base64.b64decode(encoded_frame, validate=True)
         frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, cv2.error):
         frame = None
     if frame is None:
         raise HTTPException(status_code=422, detail="Invalid image data.")
 
-    from vision.inventory import detect_inventory
+    from vision.inventory import detect_inventory, scale_regions
     from vision.product_detection import detect_products
 
     detections = detect_products(frame)
-    inventory = detect_inventory(frame, detections=detections)
+    layout = get_shelf_config()
+    regions = scale_regions(layout["shelves"], layout["frame_width"], layout["frame_height"],
+                            frame.shape[1], frame.shape[0])
+    inventory = detect_inventory(frame, detections=detections, shelf_regions=regions)
     records_saved = insert_inventory(inventory)
 
     annotated = frame.copy()

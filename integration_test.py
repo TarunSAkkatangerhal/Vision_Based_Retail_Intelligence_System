@@ -482,6 +482,27 @@ class TestAPI:
         assert body["db_connected"] is True
         logger.info("PASSED: GET /health returns healthy status.")
 
+    def test_scan_uses_latest_saved_layout(self, tmp_path, monkeypatch):
+        import base64
+        import cv2
+        from backend import api
+        from vision import product_detection
+
+        monkeypatch.setattr(api, "_shelf_config_path", tmp_path / "layout.json")
+        monkeypatch.setattr(api, "_taken_items_dir", tmp_path)
+        monkeypatch.setattr(product_detection, "detect_products", lambda frame: [])
+        image = cv2.imencode(".jpg", np.zeros((20, 20, 3), dtype=np.uint8))[1]
+        payload = {"image_base64": base64.b64encode(image).decode()}
+        client = self._get_client()
+        for name in ("before", "after"):
+            shelf = dict(name=name, x_min=0, y_min=0, x_max=20, y_max=20)
+            layout = dict(shelves=[shelf], frame_width=20, frame_height=20)
+            assert client.put("/shelves", json=layout).status_code == 200
+            result = client.post("/inventory/scan", json=payload)
+            assert result.status_code == 200
+            assert [p["shelf_id"] for p in result.json()["inventory"]["products"]] == [name]
+        assert client.post("/inventory/scan", json={"image_base64": ""}).status_code == 422
+
     def test_post_inventory(self):
         client = self._get_client()
         payload = {

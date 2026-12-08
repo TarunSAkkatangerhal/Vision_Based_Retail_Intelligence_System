@@ -73,8 +73,10 @@ def timed_frames(source: str):
 
 def playback_samples(source, render, stop, stride, limit=None):
     """Present decoded frames on the source clock and keep only the newest inference sample."""
-    from threading import Condition, Thread
+    from threading import Condition, Event, Thread
 
+    if stop is None:
+        stop = Event()
     frames = timed_frames(source)
     first = next(frames, None)
     if first is None:
