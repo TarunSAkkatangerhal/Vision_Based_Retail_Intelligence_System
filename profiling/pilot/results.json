@@ -1,0 +1,221 @@
+{
+  "session": "session.json",
+  "session_sha256": "3b511c43bb6df72dcf91f493f0f649621b82842c364d796dea00c30575ff1a81",
+  "calibration_sha256": "7b09612fce184263835854a37c69dc2deded110d8c38b551ff4ef0b415683db2",
+  "video_sha256": "7a5b6d66f513b94c97d01b40a1098dc9efd9cf5a5325224a9115e24420d9cb67",
+  "weights": "models\\inventory_yolo.pt",
+  "weights_sha256": "9b159126eb4b7d5bbc062bd95db8ab805a72cf1f7b2ace02e1b34571b1751120",
+  "device": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+  "torch_version": "2.11.0+cpu",
+  "infer_size": 640,
+  "processing_size": [
+    640,
+    480
+  ],
+  "runs": [
+    {
+      "confidence": 0.25,
+      "tiling": false,
+      "count_mae": 0.3333333333333333,
+      "exact_counts": 4,
+      "shelf_observations": 6,
+      "actual_empty": 0,
+      "false_empty": 0,
+      "stockout_precision": null,
+      "stockout_recall": null,
+      "median_detector_ms": 4694.8,
+      "p95_detector_ms": 5231.3,
+      "observations": [
+        {
+          "frame": 0,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 0,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 3
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 4
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 3
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_middle",
+          "expected": 2,
+          "detected": 2
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_lower",
+          "expected": 2,
+          "detected": 2
+        }
+      ]
+    },
+    {
+      "confidence": 0.35,
+      "tiling": false,
+      "count_mae": 0.8333333333333334,
+      "exact_counts": 2,
+      "shelf_observations": 6,
+      "actual_empty": 0,
+      "false_empty": 0,
+      "stockout_precision": null,
+      "stockout_recall": null,
+      "median_detector_ms": 4327.1,
+      "p95_detector_ms": 4425.2,
+      "observations": [
+        {
+          "frame": 0,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 1
+        },
+        {
+          "frame": 0,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 4
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_middle",
+          "expected": 2,
+          "detected": 2
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_lower",
+          "expected": 2,
+          "detected": 2
+        }
+      ]
+    },
+    {
+      "confidence": 0.25,
+      "tiling": true,
+      "count_mae": 0.5,
+      "exact_counts": 3,
+      "shelf_observations": 6,
+      "actual_empty": 0,
+      "false_empty": 0,
+      "stockout_precision": null,
+      "stockout_recall": null,
+      "median_detector_ms": 37937.9,
+      "p95_detector_ms": 39536.1,
+      "observations": [
+        {
+          "frame": 0,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 0,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 3
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 4
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 3
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_middle",
+          "expected": 2,
+          "detected": 3
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_lower",
+          "expected": 2,
+          "detected": 2
+        }
+      ]
+    },
+    {
+      "confidence": 0.35,
+      "tiling": true,
+      "count_mae": 0.8333333333333334,
+      "exact_counts": 1,
+      "shelf_observations": 6,
+      "actual_empty": 0,
+      "false_empty": 0,
+      "stockout_precision": null,
+      "stockout_recall": null,
+      "median_detector_ms": 37447.1,
+      "p95_detector_ms": 37636.8,
+      "observations": [
+        {
+          "frame": 0,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 0,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_middle",
+          "expected": 3,
+          "detected": 4
+        },
+        {
+          "frame": 5,
+          "shelf": "bottles_lower",
+          "expected": 3,
+          "detected": 2
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_middle",
+          "expected": 2,
+          "detected": 3
+        },
+        {
+          "frame": 10,
+          "shelf": "bottles_lower",
+          "expected": 2,
+          "detected": 2
+        }
+      ]
+    }
+  ]
+}

@@ -21,10 +21,13 @@ from backend.database import (
     insert_customers,
     get_promotions,
     get_inventory_logs,
+    get_current_inventory,
     get_customer_logs,
     get_shelf_config,
     replace_shelf_config,
     check_health,
+    dashboard_cameras,
+    dashboard_observations,
 )
 from backend.promotion_engine import generate_promotions
 import json
@@ -125,6 +128,21 @@ async def get_promotions_endpoint():
 # ──────────────────────────────────────────────
 # GET /inventory/logs
 # ──────────────────────────────────────────────
+
+@app.get("/inventory/current")
+def current_inventory():
+    return get_current_inventory()
+
+
+@app.get("/dashboard/cameras")
+def observed_cameras():
+    return dashboard_cameras()
+
+
+@app.get("/dashboard/observations")
+def camera_observations(camera_id: str):
+    return dashboard_observations(camera_id)
+
 
 @app.get("/inventory/logs")
 async def get_inventory_logs_endpoint(

@@ -1,0 +1,14 @@
+{
+  "shelves": [
+    {
+      "shelf_id": "a",
+      "expected_sku_order": ["product_A", "product_B", "product_C"],
+      "expected_facing_count": 3
+    },
+    {
+      "shelf_id": "b",
+      "expected_sku_order": ["product_D", "product_E"],
+      "expected_facing_count": 4
+    }
+  ]
+}

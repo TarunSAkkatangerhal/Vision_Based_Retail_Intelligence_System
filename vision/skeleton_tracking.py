@@ -250,6 +250,7 @@ def detect_customers_skeleton(
     frame: np.ndarray,
     shelf_counts: Dict[str, int] | None = None,
     shelf_regions: List[Dict] | None = None,
+    observed_at: float | None = None,
 ) -> Tuple[Dict[str, Any], List[Dict]]:
     """
     Detect and track customers using skeleton pose estimation.
@@ -351,7 +352,7 @@ def detect_customers_skeleton(
                     break
 
         # Dwell time (based on body centre)
-        dwell = calculate_dwell_time(track_id, position, shelf_regions)
+        dwell = calculate_dwell_time(track_id, position, shelf_regions, observed_at)
 
         # Interaction detection (exit-based)
         shelf_count = shelf_counts.get(shelf_id, 0)
@@ -360,7 +361,8 @@ def detect_customers_skeleton(
             shelf_id=shelf_id,
             current_shelf_count=shelf_count,
             dwell_seconds=dwell,
-            hand_in_shelf=hand_shelf is not None,
+            hand_in_shelf=hand_shelf == shelf_id,
+            observed_at=observed_at,
         )
 
         customers.append(

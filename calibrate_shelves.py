@@ -27,7 +27,7 @@ import sys
 import cv2
 import numpy as np
 
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "shelf_config.json")
+from shared.config import SHELF_CONFIG_PATH as CONFIG_PATH
 
 # ── Drawing state ──
 drawing = False

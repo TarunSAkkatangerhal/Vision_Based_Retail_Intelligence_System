@@ -39,7 +39,6 @@ logger = logging.getLogger(__name__)
 _track_visit_state: Dict[str, Dict] = {}
 
 # track_id -> last resolved result dict
-_track_exit_results: Dict[str, Dict] = {}
 
 _MAX_TRACKED_IDS = 300
 
@@ -128,6 +127,7 @@ def detect_interaction_on_exit(
     current_shelf_count: int,
     dwell_seconds: int,
     hand_in_shelf: bool = False,
+    observed_at: float | None = None,
 ) -> str:
     """
     Multi-signal interaction detection using hand gestures + dwell time.
@@ -154,13 +154,13 @@ def detect_interaction_on_exit(
         One of "none", "picked_product", "replaced_product", "interested_no_buy".
     """
     state = _track_visit_state.get(track_id)
-    now = time.time()
+    now = time.monotonic() if observed_at is None else observed_at
 
     # ── Customer LEFT the shelf (or moved to a different one) ──
     if state is not None and (shelf_id == "shelf_unknown" or shelf_id != state["shelf_id"]):
-        result = _evaluate_visit(track_id, state)
+        result = _evaluate_visit(track_id, state, now)
         _track_visit_state.pop(track_id, None)
-        _track_exit_results[track_id] = result
+
         # Start tracking new shelf if applicable
         if shelf_id != "shelf_unknown":
             _track_visit_state[track_id] = _new_visit(shelf_id, current_shelf_count, now, hand_in_shelf)
@@ -168,8 +168,7 @@ def detect_interaction_on_exit(
 
     # ── Customer is AT a shelf (or just arrived) ──
     if shelf_id == "shelf_unknown":
-        pending = _track_exit_results.pop(track_id, None)
-        return pending or "none"
+        return "none"
 
     if state is None or state["shelf_id"] != shelf_id:
         _track_visit_state[track_id] = _new_visit(shelf_id, current_shelf_count, now, hand_in_shelf)
@@ -213,7 +212,7 @@ def _new_visit(shelf_id: str, count: int, now: float, hand_in: bool) -> Dict:
     }
 
 
-def _evaluate_visit(track_id: str, state: Dict) -> str:
+def _evaluate_visit(track_id: str, state: Dict, now: float) -> str:
     """
     Evaluate a completed shelf visit using multiple signals.
 
@@ -225,7 +224,7 @@ def _evaluate_visit(track_id: str, state: Dict) -> str:
     """
     baseline = state["baseline_count"]
     final_count = state["last_count"]
-    dwell = time.time() - state["entered_at"]
+    dwell = now - state["entered_at"]
     shelf_id = state["shelf_id"]
 
     grab_events = state.get("grab_events", 0)
@@ -313,12 +312,11 @@ def reset() -> None:
     """Clear all accumulated state (useful for tests)."""
     _track_shelf_state.clear()
     _track_visit_state.clear()
-    _track_exit_results.clear()
 
 
 def cleanup_stale_tracks(active_ids: set) -> None:
     """Remove state for tracks that are no longer active."""
-    for store in (_track_shelf_state, _track_visit_state, _track_exit_results):
+    for store in (_track_shelf_state, _track_visit_state):
         stale = [tid for tid in store if tid not in active_ids]
         for tid in stale:
             del store[tid]

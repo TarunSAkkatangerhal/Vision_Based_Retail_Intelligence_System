@@ -42,7 +42,7 @@ def _detect_high_dwell_low_conversion() -> List[Dict[str, Any]]:
       • Ratio of 'picked_product' interactions to total visits < 0.3
     """
     conn = _get_connection()
-    df = pd.read_sql_query("SELECT * FROM customer_logs", conn)
+    df = pd.read_sql_query("SELECT * FROM customer_logs WHERE timestamp > ? AND shelf_id != 'shelf_unknown'", conn, params=(_time_cutoff(),))
     conn.close()
 
     if df.empty:
@@ -50,13 +50,14 @@ def _detect_high_dwell_low_conversion() -> List[Dict[str, Any]]:
 
     results: List[Dict[str, Any]] = []
     for shelf_id, group in df.groupby("shelf_id"):
-        avg_dwell = group["dwell_time_seconds"].mean()
-        total = len(group)
-        picks = len(group[group["interaction"] == "picked_product"])
+        tracks = group.groupby(["camera_id", "customer_id"])
+        avg_dwell = tracks["dwell_time_seconds"].max().mean()
+        total = tracks.ngroups
+        picks = len(group[group["interaction"] == "picked_product"].drop_duplicates(["camera_id", "customer_id"]))
         conversion_rate = picks / total if total > 0 else 0.0
 
         if avg_dwell > DWELL_TIME_THRESHOLD and conversion_rate < 0.3:
-            confidence = min(1.0, round(avg_dwell / (DWELL_TIME_THRESHOLD * 3), 2))
+            confidence = min(1.0, round(avg_dwell / (max(1, DWELL_TIME_THRESHOLD * 3)), 2))
             results.append({
                 "shelf_id": shelf_id,
                 "reason": "high_dwell_low_conversion",
@@ -98,19 +99,14 @@ def _detect_low_stock_high_interest() -> List[Dict[str, Any]]:
 
     results: List[Dict[str, Any]] = []
 
-    # Get latest status per shelf
-    latest_inv = inv_df.sort_values("timestamp").groupby("shelf_id").last().reset_index()
-    low_shelves = latest_inv[latest_inv["status"].isin(["low_stock", "empty"])]
-
-    if low_shelves.empty:
-        return []
-
-    # Count customer visits per shelf
-    visit_counts = cust_df.groupby("shelf_id").size() if not cust_df.empty else pd.Series(dtype=int)
+    latest = inv_df.groupby("camera_id")["timestamp"].transform("max")
+    current = inv_df[(inv_df["timestamp"] == latest) & (inv_df["shelf_id"] != "shelf_unknown")]
+    low_shelves = current[current["status"].isin(["low_stock", "empty"])]
+    tracks = cust_df.groupby(["camera_id", "shelf_id"])["customer_id"].nunique()
 
     for _, row in low_shelves.iterrows():
         shelf_id = row["shelf_id"]
-        visits = visit_counts.get(shelf_id, 0)
+        visits = tracks.get((row["camera_id"], shelf_id), 0)
         if visits >= 2:
             confidence = min(1.0, round(visits / 10, 2))
             results.append({
@@ -118,7 +114,7 @@ def _detect_low_stock_high_interest() -> List[Dict[str, Any]]:
                 "reason": "low_stock_high_interest",
                 "confidence_score": confidence,
                 "suggested_action": (
-                    f"Shelf {shelf_id} is {row['status']} but had {visits} customer visits. "
+                    f"Shelf {shelf_id} has a {row['status']} observation and {visits} distinct customer tracks. "
                     "Restock urgently to avoid lost sales."
                 ),
             })
@@ -138,7 +134,7 @@ def _detect_frequent_replacements() -> List[Dict[str, Any]]:
       • Ratio of 'replaced_product' interactions to total visits > 0.3
     """
     conn = _get_connection()
-    df = pd.read_sql_query("SELECT * FROM customer_logs", conn)
+    df = pd.read_sql_query("SELECT * FROM customer_logs WHERE timestamp > ? AND shelf_id != 'shelf_unknown'", conn, params=(_time_cutoff(),))
     conn.close()
 
     if df.empty:

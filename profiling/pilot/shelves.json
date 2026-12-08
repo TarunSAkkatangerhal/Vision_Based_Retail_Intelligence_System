@@ -1,0 +1,8 @@
+{
+  "frame_width": 1200,
+  "frame_height": 675,
+  "shelves": [
+    {"name":"bottles_middle","x_min":30,"x_max":128,"y_min":310,"y_max":397,"expected_products":[]},
+    {"name":"bottles_lower","x_min":30,"x_max":128,"y_min":457,"y_max":551,"expected_products":[]}
+  ]
+}

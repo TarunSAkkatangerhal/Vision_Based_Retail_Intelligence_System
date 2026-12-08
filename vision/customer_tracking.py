@@ -1,6 +1,4 @@
-import json
 import logging
-import os
 from typing import Dict, Any, List, Tuple
 
 import numpy as np
@@ -10,59 +8,15 @@ from shared.config import (
     MOCK_MODE,
     MODEL_PATHS,
     PERSON_CONFIDENCE_THRESHOLD,
-    DWELL_TIME_THRESHOLD,
 )
 from shared.schemas import CustomerBehaviorData, CustomerItem
 from shared.utils import get_current_timestamp
 from vision.dwell_time import calculate_dwell_time
 from vision.interaction import detect_interaction
 
+from vision.inventory import manual_regions, shelf_at
+
 logger = logging.getLogger(__name__)
-
-# ──────────────────────────────────────────────
-# Shelf regions — loaded from shelf_config.json (shared with inventory.py)
-# ──────────────────────────────────────────────
-_DEFAULT_SHELF_REGIONS: List[Dict] = [
-    {"shelf_id": "shelf_A", "x_min": 0, "x_max": 213, "y_min": 0, "y_max": 480},
-    {"shelf_id": "shelf_B", "x_min": 213, "x_max": 426, "y_min": 0, "y_max": 480},
-    {"shelf_id": "shelf_C", "x_min": 426, "x_max": 640, "y_min": 0, "y_max": 480},
-]
-
-SHELF_REGIONS: List[Dict] = []
-
-
-def _load_shelf_regions() -> List[Dict]:
-    """Load shelf regions from shelf_config.json or use defaults."""
-    config_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "shelf_config.json")
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, "r") as f:
-                config = json.load(f)
-            regions = []
-            for s in config.get("shelves", []):
-                regions.append({
-                    "shelf_id": s["name"],
-                    "x_min": s["x_min"],
-                    "x_max": s["x_max"],
-                    "y_min": s["y_min"],
-                    "y_max": s["y_max"],
-                })
-            if regions:
-                logger.info("Customer tracking: loaded %d shelf region(s) from %s",
-                            len(regions), config_path)
-                return regions
-            if "shelves" in config:
-                logger.info("Customer tracking: shelf configuration contains no regions.")
-                return []
-        except (json.JSONDecodeError, KeyError) as exc:
-            logger.warning("Failed to parse %s: %s — using defaults.", config_path, exc)
-    logger.warning("Customer tracking: using default shelf regions. "
-                   "Run 'python calibrate_shelves.py' to calibrate.")
-    return list(_DEFAULT_SHELF_REGIONS)
-
-
-# Load at import time
-SHELF_REGIONS = _load_shelf_regions()
 
 # ──────────────────────────────────────────────
 # Lazy-loaded singletons
@@ -79,9 +33,11 @@ _MAX_STALE_TRACKS = 200
 # Inference settings for speed
 _INFER_SIZE = 640
 _USE_HALF = False
+_DEVICE = "cpu"
 try:
     import torch
     _USE_HALF = torch.cuda.is_available()
+    _DEVICE = 0 if _USE_HALF else "cpu"
 except ImportError:
     pass
 
@@ -107,32 +63,6 @@ def _get_tracker():
         _tracker = DeepSort(max_age=30, n_init=3, nn_budget=100)
         logger.info("DeepSort tracker initialised.")
     return _tracker
-
-
-def _get_shelf_for_position(cx: float, cy: float) -> str:
-    """Return the shelf_id that contains the given centre point."""
-    for region in SHELF_REGIONS:
-        if (region["x_min"] <= cx <= region["x_max"] and
-                region["y_min"] <= cy <= region["y_max"]):
-            return region["shelf_id"]
-    return "shelf_unknown"
-
-
-def _get_shelf_for_person_bbox(bbox: List[float]) -> str:
-    """Return the shelf nearest to a person, using box overlap first."""
-    x1, y1, x2, y2 = bbox
-    best_shelf = "shelf_unknown"
-    best_overlap = 0.0
-    for region in SHELF_REGIONS:
-        overlap_width = max(0.0, min(x2, region["x_max"]) - max(x1, region["x_min"]))
-        overlap_height = max(0.0, min(y2, region["y_max"]) - max(y1, region["y_min"]))
-        overlap = overlap_width * overlap_height
-        if overlap > best_overlap:
-            best_overlap = overlap
-            best_shelf = region["shelf_id"]
-    if best_shelf != "shelf_unknown":
-        return best_shelf
-    return _get_shelf_for_position((x1 + x2) / 2, (y1 + y2) / 2)
 
 
 # ──────────────────────────────────────────────
@@ -177,6 +107,8 @@ def _mock_customers() -> dict:
 def detect_customers(
     frame: np.ndarray,
     shelf_counts: Dict[str, int] | None = None,
+    shelf_regions: List[Dict] | None = None,
+    observed_at: float | None = None,
 ) -> tuple[Dict[str, Any], list]:
     """
     Detect and track customers in a single frame.
@@ -194,17 +126,17 @@ def detect_customers(
     if shelf_counts is None:
         shelf_counts = {}
 
-    global SHELF_REGIONS
-    SHELF_REGIONS = _load_shelf_regions()
-
     if MOCK_MODE:
         return _mock_customers(), []
+
+    if shelf_regions is None:
+        shelf_regions = manual_regions(frame.shape[1], frame.shape[0])
 
     model = _load_person_model()
     tracker = _get_tracker()
 
     # ── YOLOv8 person detection ──
-    results = model(frame, verbose=False, imgsz=_INFER_SIZE, half=_USE_HALF)
+    results = model(frame, verbose=False, imgsz=_INFER_SIZE, half=_USE_HALF, device=_DEVICE)
 
     # Build a list of detections in the format DeepSort expects:
     # Each detection is ([left, top, w, h], confidence, class_name)
@@ -228,12 +160,12 @@ def detect_customers(
             person_boxes.append({"bbox": [x1, y1, x2, y2], "confidence": confidence})
 
     # ── DeepSort tracking ──
-    tracks = tracker.update_tracks(raw_detections, frame=frame)
+    tracks = tracker.update_tracks(raw_detections, frame=frame, others=list(range(len(person_boxes))))
 
     customers: List[CustomerItem] = []
 
     for track in tracks:
-        if not track.is_confirmed():
+        if not track.is_confirmed() or track.time_since_update != 0:
             continue
 
         track_id = str(track.track_id)
@@ -251,10 +183,10 @@ def detect_customers(
         _track_positions[track_id] = _track_positions[track_id][-60:]
 
         # Determine which shelf this person is near
-        shelf_id = _get_shelf_for_person_bbox(list(ltrb))
+        shelf_id = shelf_at(cx, cy, shelf_regions)
 
         # Dwell time
-        dwell = calculate_dwell_time(track_id, position, SHELF_REGIONS)
+        dwell = calculate_dwell_time(track_id, position, shelf_regions, observed_at)
 
         # Interaction — based on shelf item count changes
         shelf_count = shelf_counts.get(shelf_id, 0)
@@ -268,6 +200,9 @@ def detect_customers(
                 interaction=interaction,
             )
         )
+        matched = track.get_det_supplementary()
+        if matched is not None:
+            person_boxes[matched]["customer"] = customers[-1].model_dump()
 
     behaviour = CustomerBehaviorData(
         schema_version="1.0",

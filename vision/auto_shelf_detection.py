@@ -104,7 +104,7 @@ def _build_shelf_regions(
         x_max = min(frame_w, int(cluster_points[:, 0].max()) + _PADDING)
         y_max = min(frame_h, int(cluster_points[:, 1].max()) + _PADDING)
 
-        shelf_name = f"auto_shelf_{chr(65 + cluster_id)}"  # A, B, C, ...
+        shelf_name = f"Detected zone {cluster_id + 1}"
         shelves.append({
             "shelf_id": shelf_name,
             "name": shelf_name,

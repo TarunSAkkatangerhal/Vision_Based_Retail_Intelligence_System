@@ -1,0 +1,18 @@
+{
+  "rules": [
+    {
+      "metric": "stock_level",
+      "shelf_id": null,
+      "threshold": 2,
+      "condition": "below",
+      "action": "notify"
+    },
+    {
+      "metric": "dwell_time",
+      "shelf_id": null,
+      "threshold": 30,
+      "condition": "above",
+      "action": "notify"
+    }
+  ]
+}

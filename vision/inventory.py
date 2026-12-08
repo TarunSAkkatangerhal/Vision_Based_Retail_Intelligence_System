@@ -10,6 +10,7 @@ from shared.config import (
     CAMERA_ID,
     LOW_STOCK_THRESHOLD,
     MOCK_MODE,
+    SHELF_CONFIG_PATH,
 )
 from shared.schemas import InventoryData, ProductItem
 from shared.utils import get_current_timestamp
@@ -19,16 +20,13 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────
 # Shelf region mapping — loaded from shelf_config.json
 # ──────────────────────────────────────────────
-# Fallback used only when the configuration file does not exist.
-_DEFAULT_SHELF_REGIONS = {
-    "shelf_A": (0, 213),
-    "shelf_B": (213, 426),
-    "shelf_C": (426, 640),
-}
+# Fallback: hardcoded equal-split regions (used when no config exists)
+_DEFAULT_SHELF_REGIONS = {}
 
 # Full shelf config (loaded from JSON calibration file)
 # Each entry: {"name": str, "x_min": int, "y_min": int, "x_max": int, "y_max": int, "expected_products": list}
 _SHELF_CONFIG: List[Dict] = []
+_calibration_size = (640, 480)
 
 # Simple x-range mapping used by _assign_shelf (legacy compat)
 SHELF_REGIONS: Dict[str, tuple] = {}
@@ -36,12 +34,12 @@ SHELF_REGIONS: Dict[str, tuple] = {}
 
 def _get_config_path() -> str:
     """Return the path to shelf_config.json."""
-    return os.path.join(os.path.dirname(os.path.dirname(__file__)), "shelf_config.json")
+    return str(SHELF_CONFIG_PATH)
 
 
 def load_shelf_config() -> None:
     """Load shelf regions from shelf_config.json (created by calibrate_shelves.py)."""
-    global SHELF_REGIONS, _SHELF_CONFIG
+    global SHELF_REGIONS, _SHELF_CONFIG, _calibration_size
 
     config_path = _get_config_path()
     if os.path.exists(config_path):
@@ -49,6 +47,7 @@ def load_shelf_config() -> None:
             with open(config_path, "r") as f:
                 config = json.load(f)
             _SHELF_CONFIG = config.get("shelves", [])
+            _calibration_size = (config.get("frame_width", 640), config.get("frame_height", 480))
             SHELF_REGIONS = {
                 s["name"]: (s["x_min"], s["x_max"])
                 for s in _SHELF_CONFIG
@@ -72,6 +71,27 @@ def load_shelf_config() -> None:
 def get_shelf_config() -> List[Dict]:
     """Return the loaded shelf config (full details including expected_products)."""
     return list(_SHELF_CONFIG)
+
+
+def manual_regions(width: int, height: int) -> List[Dict]:
+    shelves = _SHELF_CONFIG or [
+        dict(name=name, x_min=left, x_max=right, y_min=0, y_max=480)
+        for name, (left, right) in _DEFAULT_SHELF_REGIONS.items()
+    ]
+    source_w, source_h = _calibration_size if _SHELF_CONFIG else (640, 480)
+    return scale_regions(shelves, source_w, source_h, width, height)
+
+
+def scale_regions(shelves, source_w, source_h, width, height):
+    """Map calibration rectangles into the pipeline's processing coordinates."""
+    return [
+        dict(shelf, shelf_id=shelf["name"],
+             x_min=round(shelf["x_min"] * width / source_w),
+             x_max=round(shelf["x_max"] * width / source_w),
+             y_min=round(shelf["y_min"] * height / source_h),
+             y_max=round(shelf["y_max"] * height / source_h))
+        for shelf in shelves
+    ]
 
 
 def get_expected_products(shelf_name: str) -> List[str]:
@@ -105,40 +125,11 @@ def reset_shelf_tracking() -> None:
     _shelf_change_log.clear()
 
 
-def _assign_shelf(bbox: list[float]) -> str:
-    """Return the shelf_id for a detection based on bbox centre point.
-
-    If full calibration data is available (with y ranges), uses both x and y.
-    Otherwise falls back to x-range only.
-    """
-    cx = (bbox[0] + bbox[2]) / 2
-    cy = (bbox[1] + bbox[3]) / 2
-
-    # Try full bounding-box match first (calibrated shelves have y ranges)
-    if _SHELF_CONFIG:
-        matching_shelves = [
-            shelf for shelf in _SHELF_CONFIG
-            if (shelf["x_min"] <= cx <= shelf["x_max"] and
-                shelf["y_min"] <= cy <= shelf["y_max"])
-        ]
-        if matching_shelves:
-            # Overlapping regions are allowed for editing, but a detection
-            # belongs to the smallest matching region rather than whichever
-            # shelf happened to be saved first.
-            shelf = min(
-                matching_shelves,
-                key=lambda region: (
-                    (region["x_max"] - region["x_min"]) *
-                    (region["y_max"] - region["y_min"])
-                ),
-            )
-            return shelf["name"]
-
-    # Fallback: x-range only
-    for shelf_id, (x_min, x_max) in SHELF_REGIONS.items():
-        if x_min <= cx < x_max:
-            return shelf_id
-
+def shelf_at(cx: float, cy: float, regions: List[Dict]) -> str:
+    for region in regions:
+        if (region["x_min"] <= cx <= region["x_max"] and
+                region["y_min"] <= cy <= region["y_max"]):
+            return region["shelf_id"]
     return "shelf_unknown"
 
 
@@ -181,13 +172,10 @@ def _mock_inventory() -> dict:
 # Main detection entry-point
 # ──────────────────────────────────────────────
 
-def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Dict[str, Any]:
+def detect_inventory(frame: np.ndarray, detections: Optional[list] = None,
+                     shelf_regions: Optional[list] = None) -> Dict[str, Any]:
     """
     Analyse a single frame and return an Inventory Schema dict.
-
-    Uses a dual-model approach:
-      - Trained model identifies the 14 known product classes by name.
-      - General model catches ANY other item on the shelf as "unknown_item".
 
     Also tracks shelf state changes across frames and logs events like
     "item taken from shelf_A" or "shelf_B is now empty".
@@ -200,8 +188,6 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
         detections: Pre-computed product detections list.  If provided,
                     skips calling detect_products() again.
     """
-    load_shelf_config()
-
     if MOCK_MODE:
         return _mock_inventory()
 
@@ -213,19 +199,22 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
     shelf_total_counts: Dict[str, int] = defaultdict(int)
     shelf_product_counts: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
+    regions = manual_regions(frame.shape[1], frame.shape[0]) if shelf_regions is None else shelf_regions
+    shelf_ids = [region["shelf_id"] for region in regions]
     for det in detections:
-        shelf_id = _assign_shelf(det["bbox"])
+        x1, y1, x2, y2 = det["bbox"]
+        shelf_id = shelf_at((x1 + x2) / 2, (y1 + y2) / 2, regions)
         shelf_product_counts[shelf_id][det["product_name"]] += 1
         shelf_total_counts[shelf_id] += 1
 
     # Ensure all known shelves appear in counts (even if 0)
-    for shelf_id in SHELF_REGIONS:
+    for shelf_id in shelf_ids:
         if shelf_id not in shelf_total_counts:
             shelf_total_counts[shelf_id] = 0
 
     # ── Detect shelf state changes ──
     timestamp = get_current_timestamp()
-    for shelf_id in SHELF_REGIONS:
+    for shelf_id in shelf_ids:
         current_count = shelf_total_counts[shelf_id]
         previous_count = _previous_shelf_counts.get(shelf_id, -1)
 
@@ -277,7 +266,7 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
 
     # Report shelves with zero items
     if not products:
-        for shelf_id in SHELF_REGIONS:
+        for shelf_id in shelf_ids:
             products.append(
                 ProductItem(
                     product_name="no_items",
@@ -289,7 +278,7 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
     else:
         # Also add empty entries for shelves that had no detections
         shelves_with_products = {p.shelf_id for p in products}
-        for shelf_id in SHELF_REGIONS:
+        for shelf_id in shelf_ids:
             if shelf_id not in shelves_with_products:
                 products.append(
                     ProductItem(
@@ -311,5 +300,5 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None) -> Di
     validated = InventoryData.model_validate(inventory.model_dump())
     total_items = sum(shelf_total_counts.values())
     logger.info("Inventory: %d total items across %d shelves, %d product entries.",
-                total_items, len(SHELF_REGIONS), len(validated.products))
+                total_items, len(regions), len(validated.products))
     return validated.model_dump()

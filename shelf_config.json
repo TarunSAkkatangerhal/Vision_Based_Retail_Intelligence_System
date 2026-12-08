@@ -1,14 +1,1 @@
-{
-  "shelves": [
-    {
-      "name": "1",
-      "x_min": 68,
-      "y_min": 18,
-      "x_max": 933,
-      "y_max": 561,
-      "expected_products": []
-    }
-  ],
-  "frame_width": 1306,
-  "frame_height": 656
-}
+{"frame_width":640,"frame_height":480,"shelves":[]}

@@ -87,3 +87,8 @@ nul
 # ──────────────────────────────────────────────
 *.log
 .env
+
+.pytest_cache/
+pytest-cache-files-*/
+node_modules/
+camera_maps/

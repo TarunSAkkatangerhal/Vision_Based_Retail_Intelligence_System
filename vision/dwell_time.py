@@ -27,6 +27,7 @@ def calculate_dwell_time(
     track_id: str,
     position: Tuple[float, float],
     shelf_regions: List[Dict],
+    observed_at: float | None = None,
 ) -> int:
     """
     Return the dwell time **in seconds** for a tracked person near a shelf.
@@ -41,6 +42,7 @@ def calculate_dwell_time(
         Dwell time in whole seconds.  0 if the person is not currently
         inside any shelf region.
     """
+    now = time.monotonic() if observed_at is None else observed_at
     current_shelf: str | None = None
     for region in shelf_regions:
         if _point_in_region(position, region):
@@ -56,7 +58,7 @@ def calculate_dwell_time(
     if track_id not in _track_timers:
         # First time we see this person near a shelf
         _track_timers[track_id] = {
-            "enter_time": time.time(),
+            "enter_time": now,
             "shelf_id": current_shelf,
         }
         return 0
@@ -66,12 +68,12 @@ def calculate_dwell_time(
     # If the person moved to a *different* shelf, restart the timer
     if entry["shelf_id"] != current_shelf:
         _track_timers[track_id] = {
-            "enter_time": time.time(),
+            "enter_time": now,
             "shelf_id": current_shelf,
         }
         return 0
 
-    dwell = int(time.time() - entry["enter_time"])
+    dwell = int(now - entry["enter_time"])
     logger.debug(
         "Track %s dwell time at %s: %d s", track_id, current_shelf, dwell
     )

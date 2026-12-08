@@ -1,4 +1,7 @@
 import os
+from pathlib import Path
+
+SHELF_CONFIG_PATH = Path(os.getenv("SHELF_CONFIG_PATH", Path(__file__).resolve().parents[1] / "shelf_config.json"))
 
 CAMERA_ID = os.getenv("CAMERA_ID", "cam_01")
 

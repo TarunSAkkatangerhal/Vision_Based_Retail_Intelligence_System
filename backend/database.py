@@ -100,6 +100,8 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_inv_timestamp
         ON inventory_logs(timestamp DESC)
     """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_inv_camera_ts ON inventory_logs(camera_id, timestamp DESC)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_cust_camera_ts ON customer_logs(camera_id, timestamp DESC)")
 
     conn.commit()
     conn.close()
@@ -241,6 +243,61 @@ def insert_promotions(promotions: List[Dict[str, Any]]) -> int:
     conn.close()
     logger.info("Inserted %d promotion records.", rows_inserted)
     return rows_inserted
+
+
+def get_current_inventory() -> List[Dict[str, Any]]:
+    """Read every row of the latest inventory snapshot for each camera."""
+    conn = _get_connection()
+    try:
+        rows = conn.execute("""
+            SELECT i.* FROM inventory_logs AS i
+            JOIN (SELECT camera_id, MAX(timestamp) AS timestamp
+                  FROM inventory_logs GROUP BY camera_id) AS latest
+            USING (camera_id, timestamp)
+            ORDER BY i.camera_id, i.shelf_id, i.product_name
+        """)
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def dashboard_cameras() -> List[str]:
+    conn = _get_connection()
+    try:
+        return [row["camera_id"] for row in conn.execute("""
+            SELECT camera_id FROM inventory_logs
+            UNION SELECT camera_id FROM customer_logs
+            ORDER BY camera_id
+        """)]
+    finally:
+        conn.close()
+
+
+def dashboard_observations(camera_id: str) -> Dict[str, Any]:
+    """Read current stock, whole-frame history and recent tracks at one SQLite snapshot."""
+    conn = _get_connection()
+    try:
+        conn.execute("BEGIN")
+        history = [dict(row) for row in conn.execute("""
+            SELECT timestamp, SUM(count) AS visible,
+                   SUM(CASE WHEN shelf_id = 'shelf_unknown' THEN count ELSE 0 END) AS unassigned
+            FROM inventory_logs WHERE camera_id = ?
+            GROUP BY timestamp ORDER BY timestamp DESC LIMIT 40
+        """, (camera_id,))]
+        current = []
+        if history:
+            current = [dict(row) for row in conn.execute("""
+                SELECT shelf_id, product_name, count, status FROM inventory_logs
+                WHERE camera_id = ? AND timestamp = ? ORDER BY shelf_id, product_name
+            """, (camera_id, history[0]["timestamp"]))]
+        customers = [dict(row) for row in conn.execute("""
+            SELECT timestamp, customer_id, shelf_id, interaction, dwell_time_seconds, item_image_path
+            FROM customer_logs WHERE camera_id = ?
+            ORDER BY timestamp DESC, id DESC LIMIT 300
+        """, (camera_id,))]
+        return {"history": history[::-1], "inventory": current, "customers": customers}
+    finally:
+        conn.close()
 
 
 def get_inventory_logs(shelf_id: str | None = None, limit: int = 100) -> List[Dict[str, Any]]:

@@ -1,5 +1,4 @@
-streamlit==1.38.0
+streamlit>=1.56,<2
 requests
 pandas
 plotly
-streamlit-drawable-canvas==0.9.3

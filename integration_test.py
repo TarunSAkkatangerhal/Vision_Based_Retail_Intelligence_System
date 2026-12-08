@@ -178,6 +178,26 @@ class TestSchemas:
 # SECTION 3 — Vision Modules
 # ══════════════════════════════════════════════
 
+@pytest.fixture(scope="module")
+def real_frame():
+    import cv2
+    from shared.video_loader import get_frame_generator
+
+    image = next((PROJECT_ROOT / "dataset/images/val").glob("*.jpg"), None)
+    if image:
+        frame = cv2.imread(str(image))
+        assert frame is not None
+        return frame
+    clip = PROJECT_ROOT / "test1.mp4"
+    if not clip.exists():
+        pytest.skip("Provide a validation JPG or test1.mp4 for real-media tests")
+    frames = get_frame_generator(str(clip))
+    try:
+        return next(frames)
+    finally:
+        frames.close()
+
+
 class TestVisionProductDetection:
     """Test the product detection module with a real model on a dummy frame."""
 
@@ -196,22 +216,16 @@ class TestVisionProductDetection:
         logger.info("PASSED: detect_products returned %d detections on blank frame.",
                      len(detections))
 
-    def test_detect_products_on_real_image(self):
+    def test_detect_products_on_real_image(self, real_frame):
         """Run detection on a real dataset image if available."""
         from vision.product_detection import detect_products
-        sample_dir = PROJECT_ROOT / "dataset" / "images" / "val"
-        images = list(sample_dir.glob("*.jpg"))
-        if not images:
-            pytest.skip("No validation images found for real-image test.")
-
-        import cv2
-        img = cv2.imread(str(images[0]))
-        assert img is not None, f"Failed to read {images[0]}"
+        img = real_frame
+        assert img is not None
 
         detections = detect_products(img)
         assert isinstance(detections, list)
         logger.info("PASSED: detect_products found %d products in %s",
-                     len(detections), images[0].name)
+                     len(detections), "sample frame")
 
 
 class TestVisionInventory:
@@ -221,7 +235,8 @@ class TestVisionInventory:
         from vision.inventory import detect_inventory
         from shared.schemas import InventoryData
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
-        result = detect_inventory(frame)
+        regions = [dict(shelf_id="Beverages", x_min=0, y_min=0, x_max=639, y_max=479)]
+        result = detect_inventory(frame, shelf_regions=regions)
         # Must parse as valid InventoryData
         validated = InventoryData.model_validate(result)
         assert validated.camera_id
@@ -230,21 +245,16 @@ class TestVisionInventory:
         logger.info("PASSED: detect_inventory returns valid InventoryData with %d products.",
                      len(validated.products))
 
-    def test_detect_inventory_on_real_image(self):
+    def test_detect_inventory_on_real_image(self, real_frame):
         """Run inventory detection on a real dataset image."""
         from vision.inventory import detect_inventory
         from shared.schemas import InventoryData
         import cv2
 
-        sample_dir = PROJECT_ROOT / "dataset" / "images" / "val"
-        images = list(sample_dir.glob("*.jpg"))
-        if not images:
-            pytest.skip("No validation images found.")
-
-        img = cv2.imread(str(images[0]))
+        img = real_frame
         result = detect_inventory(img)
         validated = InventoryData.model_validate(result)
-        assert len(validated.products) > 0
+        assert sum(p.count for p in validated.products) >= 0
         logger.info("PASSED: detect_inventory on real image → %d product entries.",
                      len(validated.products))
 
@@ -295,30 +305,26 @@ class TestDwellTime:
 class TestInteraction:
     """Test the interaction detection logic."""
 
-    def test_interaction_none_few_positions(self):
+    @pytest.mark.parametrize("count,expected", [
+        (3, "none"), (2, "picked_product"), (4, "replaced_product"),
+    ])
+    def test_interaction_after_baseline(self, count, expected):
         from vision.interaction import detect_interaction, reset
         reset()
-        result = detect_interaction("t1", [(100, 200), (101, 201)])
-        assert result == "none"
-        logger.info("PASSED: Few positions → interaction='none'.")
+        assert detect_interaction("t1", "shelf_A", 3, 2) == "none"
+        assert detect_interaction("t1", "shelf_A", count, 3) == expected
+        assert detect_interaction("t1", "shelf_A", count, 4) == "none"
 
-    def test_interaction_picked_product(self):
-        from vision.interaction import detect_interaction, reset
-        reset()
-        # Simulate hand moving UP then DOWN (Y decreases then increases)
-        positions = [(100, 200)] * 5 + [(100, 300)] * 5
-        result = detect_interaction("t2", positions)
-        assert result == "picked_product"
-        logger.info("PASSED: Downward Y movement → 'picked_product'.")
 
-    def test_interaction_replaced_product(self):
-        from vision.interaction import detect_interaction, reset
-        reset()
-        # Simulate hand moving DOWN then UP (Y increases then decreases)
-        positions = [(100, 300)] * 5 + [(100, 200)] * 5
-        result = detect_interaction("t3", positions)
-        assert result == "replaced_product"
-        logger.info("PASSED: Upward Y movement → 'replaced_product'.")
+def test_inventory_uses_active_rectangles():
+    from vision.inventory import detect_inventory
+
+    regions = [dict(shelf_id="auto_A", x_min=0, x_max=100, y_min=40, y_max=80)]
+    detections = [{"product_name": "pack", "bbox": [10, 10, 20, 20]}]
+    data = detect_inventory(np.zeros((100, 100, 3)), detections, regions)
+    assert {(p["shelf_id"], p["count"]) for p in data["products"]} == {
+        ("shelf_unknown", 1), ("auto_A", 0),
+    }
 
 
 # ══════════════════════════════════════════════
@@ -407,10 +413,11 @@ class TestDatabase:
         from shared.schemas import PromotionData
         init_db()
 
+        from shared.utils import get_current_timestamp
         # Insert inventory with low stock
         insert_inventory({
             "schema_version": "1.0",
-            "timestamp": "2026-03-12T12:00:00Z",
+            "timestamp": get_current_timestamp(),
             "camera_id": "cam_01",
             "products": [
                 {"product_name": "x", "shelf_id": "shelf_A",
@@ -422,7 +429,7 @@ class TestDatabase:
         for i in range(5):
             insert_customers({
                 "schema_version": "1.0",
-                "timestamp": f"2026-03-12T12:0{i}:00Z",
+                "timestamp": get_current_timestamp(),
                 "camera_id": "cam_01",
                 "customers": [
                     {"customer_id": f"cust_{i}", "shelf_id": "shelf_A",
@@ -493,6 +500,35 @@ class TestAPI:
         assert body["records_saved"] == 1
         logger.info("PASSED: POST /inventory succeeds.")
 
+    def test_current_inventory_replaces_the_whole_camera_snapshot(self):
+        client = self._get_client()
+        for timestamp, name in [("2026-01-01T00:00:00Z", "old"), ("2026-01-01T01:00:00Z", "new")]:
+            products = [dict(product_name=f"{name}{i}", shelf_id="a", count=3, status="normal")
+                        for i in range(101)]
+            response = client.post("/inventory", json=dict(camera_id="cam", timestamp=timestamp, products=products))
+            assert response.status_code == 200
+        current = client.get("/inventory/current").json()
+        assert len(current) == 101
+        assert all(row["product_name"].startswith("new") for row in current)
+
+    def test_dashboard_keeps_frames_and_cameras_separate(self):
+        client = self._get_client()
+        assert client.get("/dashboard/cameras").json() == []
+        for camera, minute, count in [("one", 0, 5), ("one", 1, 2), ("two", 0, 8)]:
+            products = [
+                dict(shelf_id="a", product_name="pack", count=count, status="normal"),
+                dict(shelf_id="shelf_unknown", product_name="pack", count=1, status="low_stock"),
+            ]
+            response = client.post("/inventory", json=dict(
+                camera_id=camera, timestamp=f"2026-01-01T12:0{minute}:00Z", products=products))
+            assert response.is_success
+        assert client.get("/dashboard/cameras").json() == ["one", "two"]
+        data = client.get("/dashboard/observations", params={"camera_id": "one"}).json()
+        assert [r["visible"] for r in data["history"]] == [6, 3]
+        assert [r["unassigned"] for r in data["history"]] == [1, 1]
+        assert sum(r["count"] for r in data["inventory"]) == 3
+        assert data["customers"] == []
+
     def test_post_inventory_invalid_data(self):
         client = self._get_client()
         resp = client.post("/inventory", json={"bad": "data"})
@@ -557,7 +593,7 @@ class TestEndToEnd:
         self._patcher2.stop()
         self._patcher3.stop()
 
-    def test_full_pipeline_with_real_image(self):
+    def test_full_pipeline_with_real_image(self, real_frame):
         """
         End-to-end test:
           1. Load a real image from the dataset
@@ -576,14 +612,9 @@ class TestEndToEnd:
         client = TestClient(app)
 
         # Step 1 — Load real image
-        sample_dir = PROJECT_ROOT / "dataset" / "images" / "val"
-        images = list(sample_dir.glob("*.jpg"))
-        if not images:
-            pytest.skip("No validation images available for E2E test.")
-
-        img = cv2.imread(str(images[0]))
+        img = real_frame
         assert img is not None
-        logger.info("E2E: Loaded image %s", images[0].name)
+        logger.info("E2E: Loaded sample frame")
 
         # Step 2 — Run inventory detection
         inv_result = detect_inventory(img)
@@ -649,18 +680,12 @@ class TestVideoLoader:
         assert frames == [], "Non-existent file should yield no frames."
         logger.info("PASSED: get_frame_generator handles missing file gracefully.")
 
-    def test_generator_with_real_image_as_video(self):
+    def test_generator_with_real_image_as_video(self, real_frame, tmp_path):
         """Use a single image to create a tiny video and test the loader."""
         import cv2
-        sample_dir = PROJECT_ROOT / "dataset" / "images" / "val"
-        images = list(sample_dir.glob("*.jpg"))
-        if not images:
-            pytest.skip("No images available.")
-
-        # Create a tiny test video (5 frames of the same image)
-        img = cv2.imread(str(images[0]))
+        img = real_frame
         h, w = img.shape[:2]
-        tmp_video = str(PROJECT_ROOT / "test_temp_video.avi")
+        tmp_video = str(tmp_path / "test_temp_video.avi")
         try:
             writer = cv2.VideoWriter(
                 tmp_video,

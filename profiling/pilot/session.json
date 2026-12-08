@@ -1,0 +1,10 @@
+{
+  "video": "../../videoplayback.mp4",
+  "video_sha256": "7a5b6d66f513b94c97d01b40a1098dc9efd9cf5a5325224a9115e24420d9cb67",
+  "calibration": "shelves.json",
+  "frames": [
+    {"index": 0, "counts": {"bottles_middle": 3, "bottles_lower": 3}},
+    {"index": 5, "counts": {"bottles_middle": 3, "bottles_lower": 3}},
+    {"index": 10, "counts": {"bottles_middle": 2, "bottles_lower": 2}}
+  ]
+}

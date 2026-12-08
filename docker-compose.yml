@@ -1,0 +1,160 @@
+###############################################################################
+# Vision-Based Retail Intelligence System — Docker Compose
+#
+# Services:
+#   backend   — FastAPI REST API (port 8000)
+#   dashboard — Nginx serving React SPA + reverse proxy (port 3000→80)
+#   db        — TimescaleDB / PostgreSQL 15 (port 5432)
+#   redis     — Redis 7 for caching (port 6379)
+#   pipeline  — Video processing pipeline (main.py)
+#
+# Usage:
+#   docker compose up -d               # start all services
+#   docker compose up -d --build       # rebuild images and start
+#   docker compose logs -f backend     # tail backend logs
+#   docker compose down -v             # stop and remove volumes
+###############################################################################
+
+version: "3.9"
+
+x-common-env: &common-env
+  DATABASE_URL: ${DATABASE_URL:-postgresql://retail:${DB_PASSWORD:-retailpass}@db:5432/retail}
+  DATABASE_PATH: ${DATABASE_PATH:-backend/retail.db}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-mlruns}
+  MODEL_INVENTORY: ${MODEL_INVENTORY:-models/inventory_yolo.pt}
+  MODEL_PERSON: ${MODEL_PERSON:-yolov8n.pt}
+  PRODUCT_CONFIDENCE_THRESHOLD: ${PRODUCT_CONFIDENCE_THRESHOLD:-0.25}
+  PERSON_CONFIDENCE_THRESHOLD: ${PERSON_CONFIDENCE_THRESHOLD:-0.5}
+  LOW_STOCK_THRESHOLD: ${LOW_STOCK_THRESHOLD:-2}
+  PROCESS_EVERY_N_FRAMES: ${PROCESS_EVERY_N_FRAMES:-5}
+  CAMERA_ID: ${CAMERA_ID:-cam_01}
+  TRACKER_BACKEND: ${TRACKER_BACKEND:-deepsort}
+  TRACKER_MAX_AGE: ${TRACKER_MAX_AGE:-50}
+  TRACKER_REID_MODEL: ${TRACKER_REID_MODEL:-osnet_x0_25}
+  ENABLE_SKELETON: ${ENABLE_SKELETON:-false}
+  ENABLE_FACE_ANALYSIS: ${ENABLE_FACE_ANALYSIS:-false}
+  ENABLE_GRADCAM: ${ENABLE_GRADCAM:-false}
+  MOCK_MODE: ${MOCK_MODE:-false}
+  ALERTS_WEBHOOK_URL: ${ALERTS_WEBHOOK_URL:-}
+
+services:
+  # ──────────────────────────────────────────────
+  # PostgreSQL 15 + TimescaleDB
+  # ──────────────────────────────────────────────
+  db:
+    image: timescale/timescaledb:latest-pg15
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: retail
+      POSTGRES_USER: retail
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-retailpass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U retail -d retail"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - retail-net
+
+  # ──────────────────────────────────────────────
+  # Redis — caching promotion results
+  # ──────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - retail-net
+
+  # ──────────────────────────────────────────────
+  # Backend — FastAPI REST API
+  # ──────────────────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+    volumes:
+      - ./models:/app/models
+      - ./taken_items:/app/taken_items
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - retail-net
+
+  # ──────────────────────────────────────────────
+  # Dashboard — Nginx serving React SPA
+  # ──────────────────────────────────────────────
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:80/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    networks:
+      - retail-net
+
+  # ──────────────────────────────────────────────
+  # Pipeline — Video processing (main.py)
+  # ──────────────────────────────────────────────
+  pipeline:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    command: ["python", "main.py", "${VIDEO_SOURCE:-0}"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      API_BASE_URL: http://backend:8000
+    volumes:
+      - ./models:/app/models
+      - ./taken_items:/app/taken_items
+    networks:
+      - retail-net
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  retail-net:
+    driver: bridge
