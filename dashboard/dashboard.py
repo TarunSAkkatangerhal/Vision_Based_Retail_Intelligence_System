@@ -12,6 +12,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import cv2
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from shared.config import API_BASE_URL, SHELF_CONFIG_PATH

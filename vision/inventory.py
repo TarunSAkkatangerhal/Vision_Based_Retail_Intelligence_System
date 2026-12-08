@@ -20,8 +20,12 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────
 # Shelf region mapping — loaded from shelf_config.json
 # ──────────────────────────────────────────────
-# Fallback: hardcoded equal-split regions (used when no config exists)
-_DEFAULT_SHELF_REGIONS = {}
+# Fallback used only when the configuration file does not exist.
+_DEFAULT_SHELF_REGIONS = {
+    "shelf_A": (0, 213),
+    "shelf_B": (213, 426),
+    "shelf_C": (426, 640),
+}
 
 # Full shelf config (loaded from JSON calibration file)
 # Each entry: {"name": str, "x_min": int, "y_min": int, "x_max": int, "y_max": int, "expected_products": list}
@@ -125,11 +129,40 @@ def reset_shelf_tracking() -> None:
     _shelf_change_log.clear()
 
 
-def shelf_at(cx: float, cy: float, regions: List[Dict]) -> str:
-    for region in regions:
-        if (region["x_min"] <= cx <= region["x_max"] and
-                region["y_min"] <= cy <= region["y_max"]):
-            return region["shelf_id"]
+def _assign_shelf(bbox: list[float]) -> str:
+    """Return the shelf_id for a detection based on bbox centre point.
+
+    If full calibration data is available (with y ranges), uses both x and y.
+    Otherwise falls back to x-range only.
+    """
+    cx = (bbox[0] + bbox[2]) / 2
+    cy = (bbox[1] + bbox[3]) / 2
+
+    # Try full bounding-box match first (calibrated shelves have y ranges)
+    if _SHELF_CONFIG:
+        matching_shelves = [
+            shelf for shelf in _SHELF_CONFIG
+            if (shelf["x_min"] <= cx <= shelf["x_max"] and
+                shelf["y_min"] <= cy <= shelf["y_max"])
+        ]
+        if matching_shelves:
+            # Overlapping regions are allowed for editing, but a detection
+            # belongs to the smallest matching region rather than whichever
+            # shelf happened to be saved first.
+            shelf = min(
+                matching_shelves,
+                key=lambda region: (
+                    (region["x_max"] - region["x_min"]) *
+                    (region["y_max"] - region["y_min"])
+                ),
+            )
+            return shelf["name"]
+
+    # Fallback: x-range only
+    for shelf_id, (x_min, x_max) in SHELF_REGIONS.items():
+        if x_min <= cx < x_max:
+            return shelf_id
+
     return "shelf_unknown"
 
 
@@ -188,6 +221,8 @@ def detect_inventory(frame: np.ndarray, detections: Optional[list] = None,
         detections: Pre-computed product detections list.  If provided,
                     skips calling detect_products() again.
     """
+    load_shelf_config()
+
     if MOCK_MODE:
         return _mock_inventory()
 

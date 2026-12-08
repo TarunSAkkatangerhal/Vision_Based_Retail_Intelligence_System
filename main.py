@@ -14,7 +14,6 @@ Usage:
 Flags:
     --skeleton      Enable skeleton pose estimation
     --no-skeleton   Fall back to bounding-box person detection
-    --no-auto-shelf Use only manually calibrated shelf regions
 """
 
 import argparse
@@ -122,7 +121,7 @@ def _draw_detections(display_frame: np.ndarray,
                      fps: float | None = None) -> np.ndarray:
     """Draw bounding boxes / skeletons and labels on the frame for display."""
 
-    # ── Draw auto-detected shelf regions (orange dashed rectangles) ──
+    # ── Draw configured shelf regions (orange dashed rectangles) ──
     if shelf_regions:
         for region in shelf_regions:
             x1 = int(region.get("x_min", 0))
@@ -172,8 +171,6 @@ def _draw_detections(display_frame: np.ndarray,
     # ── Draw a status bar at the top ──
     n_products = len(product_detections)
     n_customers = len(customer_data.get("customers", []))
-    shelf_mode = "auto" if (shelf_regions and any(
-        r.get("auto_detected") for r in shelf_regions)) else "manual"
     track_mode = "skeleton" if use_skeleton else "bbox"
     fps_text = f" | FPS: {fps:.1f}" if fps is not None else ""
     status = (f"Products: {n_products} | People: {len(person_detections)} | Tracks: {n_customers} | "
@@ -214,7 +211,7 @@ def main(argv=None, preview=None, stop_event=None) -> None:
     last_product_detections: list = []
     last_person_detections: list = []
     last_customer_data: dict = {"customers": []}
-    active_shelf_regions: list = []
+    active_shelf_regions: list = _get_manual_shelf_regions()
 
     # Previous detections for smooth interpolation
     prev_product_detections: list = []
