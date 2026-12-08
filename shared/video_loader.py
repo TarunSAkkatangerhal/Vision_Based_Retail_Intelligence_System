@@ -42,7 +42,7 @@ def timed_frames(source: str):
         if image is None:
             logger.error("Failed to read image source: %s", source)
             return
-        yield image
+        yield image, 0.0
         logger.info("Image source processed: %s", source)
         return
     else:

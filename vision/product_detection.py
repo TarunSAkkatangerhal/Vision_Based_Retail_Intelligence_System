@@ -1,5 +1,4 @@
 import logging
-import os
 from pathlib import Path
 from typing import List, Dict, Any
 
@@ -27,64 +26,17 @@ _model_is_trained: bool = False   # True when using the custom inventory model.
 # Path to the trained model produced by dataset/train_sku110k.py
 _TRAINED_MODEL_PATH = Path("models/inventory_yolo.pt")
 
-
-def _resolve_trained_model_path() -> Path | None:
-    """Resolve the best available trained inventory model path.
-
-    Priority:
-      1. MODEL_INVENTORY_TRAINED env override (absolute or relative path)
-      2. Exact default path: models/inventory_yolo.pt
-      3. Any models/inventory_yolo*.pt (handles names like "inventory_yolo (1).pt")
-      4. Any .pt file inside models/ as last-resort convenience
-    """
-    env_override = os.getenv("MODEL_INVENTORY_TRAINED", "").strip()
-    if env_override:
-        p = Path(env_override).expanduser()
-        if p.exists():
-            return p
-        logger.warning("MODEL_INVENTORY_TRAINED set but file not found: %s", p)
-
-    if _TRAINED_MODEL_PATH.exists():
-        return _TRAINED_MODEL_PATH
-
-    models_dir = Path("models")
-    if models_dir.exists():
-        candidates = sorted(models_dir.glob("inventory_yolo*.pt"))
-        if candidates:
-            return candidates[0]
-
-        any_pt = sorted(models_dir.glob("*.pt"))
-        if any_pt:
-            logger.warning(
-                "No inventory_yolo*.pt found; using first model candidate: %s",
-                any_pt[0],
-            )
-            return any_pt[0]
-
-    return None
-
-# Inference image size — configurable so CPU deployments can run faster.
-# If PRODUCT_INFER_SIZE is unset and a trained checkpoint is loaded, we use the
-# checkpoint's own imgsz (often better for dense shelf products).
-_INFER_SIZE_ENV = os.getenv("PRODUCT_INFER_SIZE", "").strip()
-_INFER_SIZE = int(_INFER_SIZE_ENV) if _INFER_SIZE_ENV else 960
+# Inference image size — larger helps detect small shelf items
+_INFER_SIZE = PRODUCT_INFER_SIZE
 
 # If a frame is smaller than this width, upscale it for better detection
 _MIN_WIDTH_FOR_DETECTION = 640
 _MAX_UPSCALE = 3.0  # allow up to 3x for very low-res feeds
 
 # SAHI-style tiled detection settings
-# PRODUCT_TILE_ENABLED supports: auto | true | false
-#  - auto  : enable only for YOLOWorld fallback (faster for trained models)
-#  - true  : always enable tiling
-#  - false : disable tiled pass
-_TILE_MODE = os.getenv("PRODUCT_TILE_ENABLED", "auto").strip().lower()
-_TILE_OVERLAP_RATIO = float(os.getenv("PRODUCT_TILE_OVERLAP", "0.25"))
-_TILE_IMGSZ = int(os.getenv("PRODUCT_TILE_IMGSZ", "512"))
+_TILE_ENABLED = PRODUCT_ENABLE_TILING  # Enable tiled detection for small products
+_TILE_OVERLAP_RATIO = 0.35    # 35% overlap between tiles (more overlap = fewer misses)
 _NMS_IOU_THRESHOLD = 0.45     # IoU threshold for merging duplicate detections
-
-# PRODUCT_SHARPEN supports: auto | true | false
-_SHARPEN_MODE = os.getenv("PRODUCT_SHARPEN", "auto").strip().lower()
 
 # Use half-precision (FP16) if a CUDA GPU is available
 _USE_HALF = False
@@ -111,12 +63,17 @@ def _load_model() -> YOLO:
     if _product_model is not None:
         return _product_model
 
-    trained_path = _resolve_trained_model_path()
-    if trained_path is not None:
-        logger.info("Loading TRAINED product model from: %s", trained_path)
-        _product_model = YOLO(str(trained_path))
-        _model_is_trained = True
-        logger.info("Trained model ready — single-class dense product detector.")
+    configured_model_path = Path(MODEL_PATHS["inventory"])
+    model_path = configured_model_path
+    if not model_path.exists() and _TRAINED_MODEL_PATH.exists():
+        model_path = _TRAINED_MODEL_PATH
+
+    logger.info("Loading product model from: %s", model_path)
+    _product_model = YOLO(str(model_path))
+    _model_is_trained = model_path.name.startswith("inventory_yolo")
+
+    if _model_is_trained:
+        logger.info("Trained product model ready.")
     else:
         model_name = model_path.name.lower()
         if "world" in model_name and hasattr(_product_model, "set_classes"):
@@ -129,40 +86,6 @@ def _load_model() -> YOLO:
             )
 
     return _product_model
-
-
-def _is_truthy(value: str) -> bool:
-    return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _should_use_tiling() -> bool:
-    """Decide whether to run the expensive tiled pass."""
-    if _TILE_MODE == "auto":
-        # The trained SKU model is usually strong enough without a tiled pass.
-        return not _model_is_trained
-    return _is_truthy(_TILE_MODE)
-
-
-def _should_sharpen() -> bool:
-    """Decide whether to apply the pre-sharpen filter before detection."""
-    if _SHARPEN_MODE == "auto":
-        # Sharpen helps YOLOWorld in low-contrast scenes but can hurt trained models.
-        return not _model_is_trained
-    return _is_truthy(_SHARPEN_MODE)
-
-
-def _effective_infer_size(model: YOLO) -> int:
-    """Return runtime imgsz with a quality-first default for trained models."""
-    if _INFER_SIZE_ENV:
-        return _INFER_SIZE
-
-    if _model_is_trained:
-        ckpt_imgsz = model.overrides.get("imgsz")
-        if isinstance(ckpt_imgsz, int) and ckpt_imgsz > 0:
-            return ckpt_imgsz
-
-    return _INFER_SIZE
-
 
 # ──────────────────────────────────────────────
 # Detection function
@@ -207,16 +130,14 @@ def detect_products(frame: np.ndarray, *, confidence: float = PRODUCT_CONFIDENCE
     # Enhance contrast — helps with glass-door refrigerators / dim shelves
     # Only apply mild sharpening; avoid CLAHE as it can distort colours
     # and hurt open-vocabulary text-image matching.
-    if _should_sharpen():
-        detect_frame = _sharpen(detect_frame)
+    detect_frame = _sharpen(detect_frame)
 
     dh, dw = detect_frame.shape[:2]
 
     all_detections: List[Dict[str, Any]] = []
 
     # ── Pass 1: Full-frame detection ──
-    infer_size = _effective_infer_size(model)
-    results = model(detect_frame, verbose=False, imgsz=infer_size, half=_USE_HALF)
+    results = model(detect_frame, conf=conf_threshold, verbose=False, imgsz=_INFER_SIZE, half=_USE_HALF, device=_DEVICE)
     for result in results:
         for box in result.boxes:
             confidence = float(box.conf[0])
@@ -232,7 +153,7 @@ def detect_products(frame: np.ndarray, *, confidence: float = PRODUCT_CONFIDENCE
             })
 
     # ── Pass 2: Tiled detection (SAHI approach) ──
-    if _should_use_tiling():
+    if tiling:
         # Use a 3x3-ish grid: tiles are ~1/3 of each dimension
         tile_h = max(dh // 3, 320)
         tile_w = max(dw // 2, 320)
@@ -247,7 +168,7 @@ def detect_products(frame: np.ndarray, *, confidence: float = PRODUCT_CONFIDENCE
                 if tile.size == 0:
                     continue
 
-                tile_results = model(tile, verbose=False, imgsz=_TILE_IMGSZ, half=_USE_HALF)
+                tile_results = model(tile, conf=conf_threshold, verbose=False, imgsz=_INFER_SIZE, half=_USE_HALF, device=_DEVICE)
                 for result in tile_results:
                     for box in result.boxes:
                         confidence = float(box.conf[0])
